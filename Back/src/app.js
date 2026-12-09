@@ -1,4 +1,3 @@
-
 require("dotenv").config();
 
 const swaggerUi = require("swagger-ui-express");
@@ -7,6 +6,7 @@ const express = require("express");
 const path = require("path");
 const cors = require("cors");
 const cookieParser = require("cookie-parser");
+const multer = require("multer");
 const sequelize = require("./config/database");
 
 const app = express();
@@ -24,7 +24,7 @@ const allowedOrigins = [
 
 const corsOptions = {
   origin: (origin, callback) => {
-    // Permitir solicitudes sin Origin (Swagger, Postman y procesos internos)
+    // Permitir solicitudes sin Origin (apps móviles, Swagger, Postman)
     if (!origin || allowedOrigins.includes(origin)) {
       return callback(null, true);
     }
@@ -113,6 +113,38 @@ app.use("/api", require("./routers/aprendiz/solicitudCarnetRouter"));
 app.use("/api", require("./routers/aprendiz/solicitudActualizacionRouter"));
 app.use("/api", require("./routers/aprendiz/reportesRouter"));
 app.use("/api", require("./routers/reportesRouter"));
+
+/* =====================================================
+   MANEJADOR DE ERRORES
+   Devuelve el mensaje real (Multer, CORS, etc.) en lugar
+   de un error genérico, para que la app lo muestre.
+===================================================== */
+
+app.use((err, req, res, next) => {
+  if (!err) {
+    return next();
+  }
+
+  console.error("ERROR EN PETICIÓN:", err.message);
+
+  if (err instanceof multer.MulterError) {
+    const mensajes = {
+      LIMIT_FILE_SIZE: "El archivo supera el máximo permitido de 8 MB",
+      LIMIT_FILE_COUNT: "Se enviaron demasiados archivos",
+      LIMIT_UNEXPECTED_FILE: `Campo de archivo no esperado: ${err.field}`,
+      LIMIT_PART_COUNT: "La petición tiene demasiadas partes",
+      LIMIT_FIELD_COUNT: "La petición tiene demasiados campos"
+    };
+
+    return res.status(400).json({
+      message: mensajes[err.code] || err.message
+    });
+  }
+
+  return res.status(err.status || 400).json({
+    message: err.message || "Error procesando la petición"
+  });
+});
 
 /* =====================================================
    INICIAR SERVIDOR

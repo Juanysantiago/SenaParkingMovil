@@ -9,9 +9,7 @@ const crypto = require("crypto");
 const rutaCarga = path.join(process.cwd(), "uploads");
 
 if (!fs.existsSync(rutaCarga)) {
-  fs.mkdirSync(rutaCarga, {
-    recursive: true,
-  });
+  fs.mkdirSync(rutaCarga, { recursive: true });
 }
 
 // =================================================
@@ -23,13 +21,9 @@ const storage = multer.diskStorage({
   },
 
   filename: (req, archivo, cb) => {
-    const extension = path
-      .extname(archivo.originalname)
-      .toLowerCase();
+    const extension = path.extname(archivo.originalname).toLowerCase();
 
-    // Nombre único mediante aleatoriedad criptográfica
-    const nombreArchivo =
-      `${Date.now()}-${crypto.randomUUID()}${extension}`;
+    const nombreArchivo = `${Date.now()}-${crypto.randomUUID()}${extension}`;
 
     cb(null, nombreArchivo);
   },
@@ -42,6 +36,7 @@ const tiposPermitidos = [
   // Imágenes
   "image/jpeg",
   "image/jpg",
+  "image/pjpeg", // .jfif en algunos dispositivos
   "image/png",
   "image/webp",
   "image/heic",
@@ -62,25 +57,50 @@ const tiposPermitidos = [
   "text/plain",
 ];
 
+// Extensiones aceptadas cuando el mimetype llega vacío o como octet-stream
+const extensionesPermitidas = [
+  ".jpg",
+  ".jpeg",
+  ".jfif",
+  ".png",
+  ".webp",
+  ".heic",
+  ".heif",
+  ".pdf",
+  ".doc",
+  ".docx",
+];
+
 // =================================================
 // VALIDACIÓN DEL TIPO DE ARCHIVO
 // =================================================
 const fileFilter = (req, archivo, cb) => {
-  if (!tiposPermitidos.includes(archivo.mimetype)) {
-    return cb(
-      new Error(
-        `Tipo de archivo no permitido: ${archivo.mimetype}`
-      )
-    );
+  const extension = path.extname(archivo.originalname).toLowerCase();
+
+  const mimeValido = tiposPermitidos.includes(archivo.mimetype);
+
+  const mimeGenerico =
+    !archivo.mimetype || archivo.mimetype === "application/octet-stream";
+
+  const extensionValida = extensionesPermitidas.includes(extension);
+
+  // Se acepta si el mimetype es válido,
+  // o si el mimetype es genérico pero la extensión es válida.
+  if (mimeValido || (mimeGenerico && extensionValida)) {
+    return cb(null, true);
   }
 
-  cb(null, true);
+  return cb(
+    new Error(
+      `Tipo de archivo no permitido: ${archivo.mimetype} (${extension || "sin extensión"})`
+    )
+  );
 };
 
 // =================================================
 // CONFIGURACIÓN DE MULTER
 // =================================================
-const MAX_FILE_SIZE = 8 * 1024 * 1024; // 8 MB // 10 MB por archivo
+const MAX_FILE_SIZE = 8 * 1024 * 1024; // 8 MB por archivo
 const MAX_FILES = 20;
 
 const upload = multer({
@@ -89,8 +109,9 @@ const upload = multer({
   limits: {
     fileSize: MAX_FILE_SIZE,
     files: MAX_FILES,
-    fields: 10,
-    parts: 30,
+    fields: 20,
+    parts: 40,
   },
 });
+
 module.exports = upload;

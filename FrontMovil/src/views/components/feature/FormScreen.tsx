@@ -20,8 +20,61 @@ import DatePickerField from '../DatePickerField';
 import CompareData from './CompareData';
 import FileButton from './FileButton';
 import styles from '../../../styles/featureStyles';
-import { arr, uriFile } from '../../../utils/featureUtils';
+import { arr } from '../../../utils/featureUtils';
 import Tab from './Tab';
+
+// ============================================================
+// UTILIDADES DE ARCHIVOS
+// ============================================================
+
+const MAX_FILE_SIZE = 8 * 1024 * 1024; // 8 MB (igual que el backend)
+
+// Corrige mimetypes vacíos / incorrectos (ej: .jfif, octet-stream)
+const normalizarMime = (name?: string, mime?: string | null): string => {
+  if (mime && mime !== 'application/octet-stream') {
+    return mime === 'image/pjpeg' ? 'image/jpeg' : mime;
+  }
+
+  const ext = (name || '').split('.').pop()?.toLowerCase();
+
+  switch (ext) {
+    case 'jpg':
+    case 'jpeg':
+    case 'jfif':
+      return 'image/jpeg';
+    case 'png':
+      return 'image/png';
+    case 'webp':
+      return 'image/webp';
+    case 'heic':
+      return 'image/heic';
+    case 'heif':
+      return 'image/heif';
+    case 'pdf':
+      return 'application/pdf';
+    case 'doc':
+      return 'application/msword';
+    case 'docx':
+      return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    default:
+      return 'application/octet-stream';
+  }
+};
+
+// Convierte un asset de ImagePicker / DocumentPicker en el objeto
+// {uri, name, type} que React Native envía dentro del FormData.
+const toUploadFile = (asset: any) => {
+  const uriName = String(asset?.uri || '').split('/').pop() || '';
+  const name: string =
+    asset?.name || asset?.fileName || uriName || `archivo-${Date.now()}.jpg`;
+
+  return {
+    uri: asset.uri,
+    name,
+    type: normalizarMime(name, asset?.mimeType || asset?.type),
+    size: asset?.size ?? asset?.fileSize,
+  };
+};
 
 export default function FormScreen({
   keyName,
@@ -60,7 +113,7 @@ export default function FormScreen({
   const [docTypes, setDocTypes] = useState<any[]>([]);
 
   // ============================================================
-  // showMessage: Alert.alert NO funciona en React Native Web
+  // Mensajes compatibles con React Native Web
   // ============================================================
   const showMessage = (title: string, message: string) => {
     if (Platform.OS === 'web') {
@@ -71,6 +124,85 @@ export default function FormScreen({
     }
   };
 
+  // ============================================================
+  // SELECTOR WEB DE ARCHIVOS
+  // Se llama directamente desde el evento del usuario (sin await
+  // ni setTimeout antes del click) para que el navegador lo permita.
+  // ============================================================
+  const openWebFilePicker = (
+    setter: (file: any) => void,
+    accept: string
+  ) => {
+    try {
+      const input = document.createElement('input');
+
+      input.type = 'file';
+      input.accept = accept;
+
+      // Visible para el navegador pero sin afectar el diseño
+      input.style.position = 'fixed';
+      input.style.top = '0';
+      input.style.left = '0';
+      input.style.width = '1px';
+      input.style.height = '1px';
+      input.style.opacity = '0.01';
+      input.style.pointerEvents = 'none';
+
+      // Se elimina con retraso: algunos navegadores móviles necesitan
+      // que el input siga en el DOM mientras se abre el selector.
+      const removeInput = () => {
+        setTimeout(() => {
+          if (input.parentNode) {
+            input.parentNode.removeChild(input);
+          }
+        }, 1000);
+      };
+
+      input.addEventListener('change', () => {
+        const original = input.files?.[0];
+
+        if (original) {
+          if (original.size > MAX_FILE_SIZE) {
+            setFileError('El archivo supera el máximo permitido de 8 MB.');
+            removeInput();
+            return;
+          }
+
+          // Se corrige el tipo MIME (ej: .jfif llega vacío)
+          const fixedType = normalizarMime(original.name, original.type);
+
+          const file =
+            fixedType !== original.type
+              ? new File([original], original.name, { type: fixedType })
+              : original;
+
+          setter(file);
+          setFileError('');
+
+          console.log(
+            'ARCHIVO WEB SELECCIONADO:',
+            file.name,
+            file.type,
+            file.size
+          );
+        }
+
+        removeInput();
+      });
+
+      input.addEventListener('cancel', removeInput);
+
+      document.body.appendChild(input);
+      input.click();
+    } catch (error) {
+      console.error('ERROR ABRIENDO SELECTOR WEB:', error);
+      setFileError('No fue posible abrir el selector de archivos.');
+    }
+  };
+
+  // ============================================================
+  // Cargar información inicial
+  // ============================================================
   useEffect(() => {
     if (keyName === 'request' || keyName === 'update') {
       Promise.all([
@@ -89,11 +221,13 @@ export default function FormScreen({
             setTipo(vv.tipo || 'bicicleta');
             setMarca(vv.marca || '');
             setColor(vv.color || '');
+
             setSerial(
               vv.tipo === 'moto'
                 ? vv.placa || ''
                 : vv.serial || ''
             );
+
             setCilindraje(vv.cilindraje || '');
             setModelo(vv.modelo || '');
           }
@@ -104,70 +238,23 @@ export default function FormScreen({
               .catch(() => {});
           }
         })
-        .catch(() => {});
+        .catch((error) => {
+          console.error('ERROR CARGANDO FORMULARIO:', error);
+        });
     }
   }, []);
 
   // ============================================================
-  // Cámara (solo nativo). En web se redirige al selector de imágenes
-  // ============================================================
-  const takePhoto = async (setter: any) => {
-    if (Platform.OS === 'web') {
-      await pickImage(setter);
-      return;
-    }
-
-    const permission =
-      await ImagePicker.requestCameraPermissionsAsync();
-
-    if (!permission.granted) {
-      showMessage('Permiso', 'Permita el acceso a la cámara');
-      return;
-    }
-
-    const result = await ImagePicker.launchCameraAsync({
-      mediaTypes: ['images'],
-      quality: 0.85,
-    });
-
-    if (!result.canceled && result.assets?.[0]) {
-      setter(uriFile(result.assets[0]));
-    }
-  };
-
-  // ============================================================
-  // Imagen: en web usa <input type="file"> nativo (100% confiable)
+  // Seleccionar imagen (galería)
   // ============================================================
   const pickImage = async (setter: any) => {
     setFileError('');
 
-    // ---------- WEB ----------
     if (Platform.OS === 'web') {
-      const input = document.createElement('input');
-      input.type = 'file';
-      input.accept = 'image/*';
-
-      input.onchange = (e: any) => {
-        const file: File | undefined = e.target.files?.[0];
-        if (!file) {
-          setFileError('No se seleccionó ninguna imagen.');
-          return;
-        }
-        setter(file);
-        console.log('IMAGEN WEB SELECCIONADA:', file.name);
-      };
-
-      document.body.appendChild(input);
-      input.click();
-      setTimeout(() => {
-        if (input.parentNode) {
-          input.parentNode.removeChild(input);
-        }
-      }, 200);
+      openWebFilePicker(setter, 'image/*,.jfif');
       return;
     }
 
-    // ---------- ANDROID / iOS ----------
     try {
       const permission =
         await ImagePicker.requestMediaLibraryPermissionsAsync();
@@ -183,7 +270,7 @@ export default function FormScreen({
       });
 
       if (!result.canceled && result.assets?.[0]) {
-        setter(uriFile(result.assets[0]));
+        setter(toUploadFile(result.assets[0]));
       }
     } catch (error) {
       console.error('ERROR AL SELECCIONAR IMAGEN:', error);
@@ -192,42 +279,59 @@ export default function FormScreen({
   };
 
   // ============================================================
-  // Documento/PDF: en web usa <input type="file"> nativo
+  // Cámara
+  // ============================================================
+  const takePhoto = async (setter: any) => {
+    if (Platform.OS === 'web') {
+      pickImage(setter);
+      return;
+    }
+
+    try {
+      const permission =
+        await ImagePicker.requestCameraPermissionsAsync();
+
+      if (!permission.granted) {
+        showMessage('Permiso', 'Permita el acceso a la cámara');
+        return;
+      }
+
+      const result = await ImagePicker.launchCameraAsync({
+        mediaTypes: ['images'],
+        quality: 0.85,
+      });
+
+      if (!result.canceled && result.assets?.[0]) {
+        setter(toUploadFile(result.assets[0]));
+      }
+    } catch (error) {
+      console.error('ERROR CON LA CÁMARA:', error);
+      setFileError('No fue posible abrir la cámara.');
+    }
+  };
+
+  // ============================================================
+  // Seleccionar documento o PDF (anexos)
   // ============================================================
   const pickFile = async (setter: any) => {
     setFileError('');
 
-    // ---------- WEB ----------
     if (Platform.OS === 'web') {
-      const input = document.createElement('input');
-      input.type = 'file';
-      input.accept =
-        '.pdf,.jpg,.jpeg,.png,.webp,.doc,.docx,application/pdf,image/*';
-
-      input.onchange = (e: any) => {
-        const file: File | undefined = e.target.files?.[0];
-        if (!file) {
-          setFileError('No se seleccionó ningún archivo.');
-          return;
-        }
-        setter(file);
-        console.log('ANEXO WEB SELECCIONADO:', file.name);
-      };
-
-      document.body.appendChild(input);
-      input.click();
-      setTimeout(() => {
-        if (input.parentNode) {
-          input.parentNode.removeChild(input);
-        }
-      }, 200);
+      openWebFilePicker(
+        setter,
+        '.pdf,.jpg,.jpeg,.jfif,.png,.webp,.doc,.docx,application/pdf,image/*'
+      );
       return;
     }
 
-    // ---------- ANDROID / iOS ----------
     try {
       const result = await DocumentPicker.getDocumentAsync({
-        type: '*/*',
+        type: [
+          'image/*',
+          'application/pdf',
+          'application/msword',
+          'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        ],
         copyToCacheDirectory: true,
         multiple: false,
       });
@@ -237,10 +341,18 @@ export default function FormScreen({
       }
 
       const asset = result.assets[0];
-      setter(uriFile(asset));
+
+      if (asset.size && asset.size > MAX_FILE_SIZE) {
+        setFileError('El archivo supera el máximo permitido de 8 MB.');
+        return;
+      }
+
+      setter(toUploadFile(asset));
+
       console.log('ANEXO SELECCIONADO:', asset.name);
     } catch (error) {
       console.error('ERROR AL SELECCIONAR ANEXO:', error);
+
       setFileError(
         'No fue posible seleccionar el documento. Inténtelo nuevamente.'
       );
@@ -248,14 +360,11 @@ export default function FormScreen({
   };
 
   // ============================================================
-  // Origen de la foto (web: va directo a pickImage)
+  // Origen de la foto
   // ============================================================
   const chooseFileSource = (setter: any) => {
     if (Platform.OS === 'web') {
-      pickImage(setter).catch((error) => {
-        console.error('Error al seleccionar imagen:', error);
-        setFileError('No fue posible abrir el selector de imágenes.');
-      });
+      pickImage(setter);
       return;
     }
 
@@ -276,6 +385,14 @@ export default function FormScreen({
       return;
     }
 
+    // IMPORTANTE: se cierra el modal ANTES de abrir el selector.
+    // En Android/iOS, abrir un selector nativo mientras el Modal
+    // sigue visible hace que el selector no aparezca.
+    closeFileSource();
+
+    // Pequeña espera para que el modal termine de cerrarse
+    await new Promise((resolve) => setTimeout(resolve, 350));
+
     try {
       if (source === 'camera') {
         await takePhoto(setter);
@@ -285,10 +402,8 @@ export default function FormScreen({
         await pickFile(setter);
       }
     } catch (error) {
-      console.error('Error al seleccionar archivo:', error);
+      console.error('ERROR AL SELECCIONAR ARCHIVO:', error);
       setFileError('No fue posible abrir el selector.');
-    } finally {
-      closeFileSource();
     }
   };
 
@@ -307,9 +422,9 @@ export default function FormScreen({
         ...previous.filter((item) => item.category !== cat),
         {
           name: file.name,
-          file: file,
+          file,
           category: cat,
-          label: label,
+          label,
         },
       ]);
 
@@ -341,6 +456,7 @@ export default function FormScreen({
         });
 
         showMessage('Listo', 'Centro creado correctamente');
+
       } else if (keyName === 'createDoc') {
         if (!asunto.trim() || !serial.trim()) {
           throw new Error('Nombre y sigla son obligatorios');
@@ -352,6 +468,7 @@ export default function FormScreen({
         });
 
         showMessage('Listo', 'Tipo de documento creado correctamente');
+
       } else if (keyName === 'support') {
         if (!asunto.trim() || !descripcion.trim()) {
           throw new Error('El asunto y la descripción son obligatorios');
@@ -363,6 +480,7 @@ export default function FormScreen({
         });
 
         showMessage('SENA PARKING', 'Soporte enviado correctamente');
+
       } else if (keyName === 'request') {
         const required =
           tipo === 'moto'
@@ -396,17 +514,23 @@ export default function FormScreen({
           throw new Error(`Debes adjuntar: ${missing.join(', ')}`);
         }
 
-        const fd: any = new FormData();
+        const fd = new FormData();
 
         fd.append('tipoVehiculo', tipo);
         fd.append('marca', marca.trim());
         fd.append('color', color.trim());
         fd.append('serialPlaca', serial.trim());
+
         fd.append(
           'cilindraje',
           tipo === 'moto' ? cilindraje.trim() : ''
         );
-        fd.append('modelo', tipo === 'moto' ? modelo.trim() : '');
+
+        fd.append(
+          'modelo',
+          tipo === 'moto' ? modelo.trim() : ''
+        );
+
         fd.append('fotoAprendiz', photo);
         fd.append('fotoVehiculo', vehiclePhoto);
 
@@ -417,7 +541,11 @@ export default function FormScreen({
 
         await resources.requestCarnet(fd);
 
-        showMessage('SENA PARKING', 'Solicitud enviada correctamente');
+        showMessage(
+          'SENA PARKING',
+          'Solicitud enviada correctamente'
+        );
+
       } else if (keyName === 'update') {
         let actual: any = {};
         let nuevos: any = {};
@@ -436,6 +564,7 @@ export default function FormScreen({
           };
 
           nuevos = { ...actual };
+
         } else {
           actual = {
             vehiculoId: vehicle?.id,
@@ -461,7 +590,7 @@ export default function FormScreen({
           };
         }
 
-        const fd: any = new FormData();
+        const fd = new FormData();
 
         fd.append('tipo', form.tipo);
         fd.append('datosActuales', JSON.stringify(actual));
@@ -486,6 +615,7 @@ export default function FormScreen({
 
       onDone();
       navigation.goBack();
+
     } catch (e) {
       showMessage('Error', messageOf(e));
     } finally {
@@ -493,6 +623,9 @@ export default function FormScreen({
     }
   };
 
+  // ============================================================
+  // Opciones de centros y documentos
+  // ============================================================
   const centerOptions = centers.map((c) => ({
     label: `${c.nombre}${c.ciudad ? ` — ${c.ciudad}` : ''}`,
     value: String(c.id),
@@ -503,6 +636,9 @@ export default function FormScreen({
     value: d.sigla,
   }));
 
+  // ============================================================
+  // Categorías de documentos
+  // ============================================================
   const requestCategories =
     tipo === 'moto'
       ? [
@@ -531,34 +667,39 @@ export default function FormScreen({
           ['propiedad', 'Tarjeta de propiedad (opcional)'],
         ];
 
+  // ============================================================
+  // Contenido del formulario
+  // ============================================================
   let body: React.ReactNode;
 
   if (keyName === 'createCenter') {
     body = (
       <>
         <Text style={common.title}>Nuevo centro</Text>
+
         <Field label="NOMBRE" value={asunto} onChangeText={setAsunto} />
-        <Field
-          label="CIUDAD"
-          value={descripcion}
-          onChangeText={setDescripcion}
-        />
+        <Field label="CIUDAD" value={descripcion} onChangeText={setDescripcion} />
         <Field label="DIRECCIÓN" value={serial} onChangeText={setSerial} />
       </>
     );
+
   } else if (keyName === 'createDoc') {
     body = (
       <>
         <Text style={common.title}>Nuevo tipo de documento</Text>
+
         <Field label="NOMBRE" value={asunto} onChangeText={setAsunto} />
         <Field label="SIGLA" value={serial} onChangeText={setSerial} />
       </>
     );
+
   } else if (keyName === 'support') {
     body = (
       <>
         <Text style={common.title}>Soporte técnico</Text>
+
         <Field label="ASUNTO" value={asunto} onChangeText={setAsunto} />
+
         <Field
           label="DESCRIPCIÓN"
           value={descripcion}
@@ -568,6 +709,7 @@ export default function FormScreen({
         />
       </>
     );
+
   } else if (keyName === 'request') {
     body = (
       <>
@@ -608,6 +750,7 @@ export default function FormScreen({
               onChangeText={setCilindraje}
               keyboardType="numeric"
             />
+
             <Field
               label="MODELO"
               value={modelo}
@@ -641,6 +784,7 @@ export default function FormScreen({
         ))}
       </>
     );
+
   } else {
     body = (
       <>
@@ -651,13 +795,7 @@ export default function FormScreen({
           requisito documental y los anexos del vehículo son opcionales.
         </Text>
 
-        <View
-          style={{
-            flexDirection: 'row',
-            gap: 8,
-            marginBottom: 8,
-          }}
-        >
+        <View style={{ flexDirection: 'row', gap: 8, marginBottom: 8 }}>
           <Tab
             active={form.tipo === 'datos_personales'}
             text="Personales"
@@ -682,25 +820,19 @@ export default function FormScreen({
             <Field
               label="NOMBRES"
               value={personal.nombres || ''}
-              onChangeText={(v) =>
-                setPersonal({ ...personal, nombres: v })
-              }
+              onChangeText={(v) => setPersonal({ ...personal, nombres: v })}
             />
 
             <Field
               label="APELLIDOS"
               value={personal.apellidos || ''}
-              onChangeText={(v) =>
-                setPersonal({ ...personal, apellidos: v })
-              }
+              onChangeText={(v) => setPersonal({ ...personal, apellidos: v })}
             />
 
             <Field
               label="DOCUMENTO (OPCIONAL)"
               value={personal.documento || ''}
-              onChangeText={(v) =>
-                setPersonal({ ...personal, documento: v })
-              }
+              onChangeText={(v) => setPersonal({ ...personal, documento: v })}
             />
 
             <SelectField
@@ -715,17 +847,13 @@ export default function FormScreen({
             <Field
               label="CELULAR"
               value={personal.celular || ''}
-              onChangeText={(v) =>
-                setPersonal({ ...personal, celular: v })
-              }
+              onChangeText={(v) => setPersonal({ ...personal, celular: v })}
             />
 
             <Field
               label="FICHA"
               value={personal.ficha || ''}
-              onChangeText={(v) =>
-                setPersonal({ ...personal, ficha: v })
-              }
+              onChangeText={(v) => setPersonal({ ...personal, ficha: v })}
             />
 
             <Text style={common.label}>CENTRO ACTUAL</Text>
@@ -825,6 +953,7 @@ export default function FormScreen({
                   value={cilindraje}
                   onChangeText={setCilindraje}
                 />
+
                 <Field
                   label="MODELO"
                   value={modelo}
@@ -851,15 +980,17 @@ export default function FormScreen({
     );
   }
 
+  // ============================================================
+  // Renderizado
+  // ============================================================
   return (
     <View style={common.screen}>
-      <Header
-        title={title}
-        navigation={navigation}
-        onMenu={() => {}}
-      />
+      <Header title={title} navigation={navigation} onMenu={() => {}} />
 
-      <ScrollView contentContainerStyle={common.content}>
+      <ScrollView
+        contentContainerStyle={common.content}
+        keyboardShouldPersistTaps="handled"
+      >
         <View style={common.card}>
           {body}
 
@@ -884,6 +1015,7 @@ export default function FormScreen({
         </View>
       </ScrollView>
 
+      {/* Selector de origen de archivos para Android/iOS */}
       <Modal
         visible={fileSourceVisible}
         transparent
@@ -919,12 +1051,7 @@ export default function FormScreen({
               Seleccionar archivo
             </Text>
 
-            <Text
-              style={{
-                color: colors.muted,
-                marginBottom: 18,
-              }}
-            >
+            <Text style={{ color: colors.muted, marginBottom: 18 }}>
               ¿De dónde deseas seleccionar el archivo?
             </Text>
 
@@ -972,11 +1099,7 @@ export default function FormScreen({
 
             <Pressable
               onPress={closeFileSource}
-              style={{
-                padding: 12,
-                alignItems: 'center',
-                marginTop: 4,
-              }}
+              style={{ padding: 12, alignItems: 'center', marginTop: 4 }}
             >
               <Text style={{ color: colors.muted, fontWeight: '700' }}>
                 Cancelar
