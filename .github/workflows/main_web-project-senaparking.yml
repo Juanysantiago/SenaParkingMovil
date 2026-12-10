@@ -1,0 +1,63 @@
+name: Publicar FrontMovil en Azure
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: senaparking-frontend-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Compilar Expo Web
+        working-directory: FrontMovil
+        env:
+          EXPO_PUBLIC_API_URL: https://api-project-senaparking-crhgfvaaaxhgesbp.spaincentral-01.azurewebsites.net
+          CYPRESS_INSTALL_BINARY: '0'
+          EXPO_NO_TELEMETRY: '1'
+          CI: 'true'
+        run: |
+          npm ci
+          npx expo export --platform web --output-dir "$RUNNER_TEMP/senaparking-web/dist"
+          cp server.js package.json "$RUNNER_TEMP/senaparking-web/"
+          test -s "$RUNNER_TEMP/senaparking-web/dist/index.html"
+          grep -rlF 'ERROR ABRIENDO SELECTOR WEB:' "$RUNNER_TEMP/senaparking-web/dist/_expo"
+      - name: Guardar solo el frontend
+        uses: actions/upload-artifact@v4
+        with:
+          name: senaparking-web
+          path: ${{ runner.temp }}/senaparking-web
+          if-no-files-found: error
+
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: senaparking-web
+          path: ${{ runner.temp }}/senaparking-web
+      - name: Iniciar sesión en Azure con OIDC
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Publicar solo FrontMovil
+        uses: azure/webapps-deploy@v3
+        with:
+          app-name: web-project-senaparking
+          package: ${{ runner.temp }}/senaparking-web
