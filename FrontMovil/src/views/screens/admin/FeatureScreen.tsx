@@ -4,6 +4,7 @@ import {
   Alert,
   Image,
   Modal,
+  Platform,
   RefreshControl,
   ScrollView,
   Text,
@@ -34,6 +35,7 @@ import Field from '../../components/Field';
 import SelectField from '../../components/SelectField';
 import DatePickerField from '../../components/DatePickerField';
 import FileViewerModal from '../../components/FileViewerModal';
+import CarnetFormScreen from '../../components/feature/FormScreen';
 
 /* =========================================================
    UTILIDADES
@@ -532,8 +534,11 @@ export default function FeatureScreen({
       'createDoc',
     ].includes(key)
   ) {
+    const ActiveForm =
+      key === 'request' && Platform.OS === 'web' ? CarnetFormScreen : FormScreen;
+
     return (
-      <FormScreen
+      <ActiveForm
         keyName={key}
         title={title}
         user={user}
